@@ -1581,7 +1581,7 @@ LYRA_ULTIMATE_UI = r"""
 #lyra-ultimate-panel.open{display:flex}#lyra-ultimate-card{width:min(900px,100%);height:min(780px,95vh);display:grid;grid-template-rows:auto 1fr auto;overflow:hidden;background:linear-gradient(145deg,#0f172a,#020617);border:1px solid #ffffff22;border-radius:25px;box-shadow:0 25px 100px #000b}
 #lyra-ultimate-messages{overflow:auto;padding:18px;display:flex;flex-direction:column;gap:10px}.lyra-ultimate-msg{max-width:86%;padding:12px 15px;border-radius:16px;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}.lyra-ultimate-msg.user{align-self:flex-end;background:#164e63;color:#ecfeff}.lyra-ultimate-msg.bot{align-self:flex-start;background:#1e1b4b;color:#f5f3ff}
 #lyra-ultimate-orb{width:76px;height:76px;border-radius:50%;margin:12px auto;background:radial-gradient(circle at 35% 30%,#fff,#a5f3fc 18%,#6366f1 48%,#7c3aed 75%,#090b1a);box-shadow:0 0 48px #6366f177;animation:lyraPulse 2.8s ease-in-out infinite}#lyra-ultimate-orb.active{animation-duration:.6s;box-shadow:0 0 80px #22d3eeaa}@keyframes lyraPulse{50%{transform:scale(1.08);filter:hue-rotate(30deg)}}.lyra-u-btn{padding:10px 13px;border-radius:11px;border:1px solid #ffffff22;background:#ffffff0b;color:#e2e8f0;font-size:10px;font-weight:800}
-@media(max-width:600px){#lyra-ultimate-card{height:96vh}.lyra-ultimate-msg{max-width:96%}}
+@media(max-width:600px){ #lyra-ultimate-card{height:96vh}.lyra-ultimate-msg{max-width:96%}}
 </style>
 <button id="lyra-ultimate-launcher" onclick="lyraUltimateOpen()">✦ LYRA AI</button>
 <div id="lyra-ultimate-panel" role="dialog" aria-modal="true" aria-label="Lyra voice assistant"><div id="lyra-ultimate-card">
