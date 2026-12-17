@@ -1141,19 +1141,19 @@ DASHBOARD_HTML = GLOBAL_CSS_JS + BACKGROUND_SVG + """
                     <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
                         <div class="glass-panel p-5 rounded-2xl text-center">
                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="comp">Compliance</span>
-                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1">{{ result.compliance }} <span class="text-xs text-slate-400">mL/cm</span></div>
+                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1"><span id="val-compliance">{{ result.compliance }}</span> <span class="text-xs text-slate-400">mL/cm</span></div>
                         </div>
                         <div class="glass-panel p-5 rounded-2xl text-center">
                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="res">Resistance</span>
-                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1">{{ result.resistance }} <span class="text-xs text-slate-400">cm/L/s</span></div>
+                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1"><span id="val-resistance">{{ result.resistance }}</span> <span class="text-xs text-slate-400">cm/L/s</span></div>
                         </div>
                         <div class="glass-panel p-5 rounded-2xl text-center">
                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="dead">Dead Space</span>
-                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1">{{ result.vd_vt }} <span class="text-xs text-slate-400">%</span></div>
+                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1"><span id="val-dead">{{ result.vd_vt }}</span> <span class="text-xs text-slate-400">%</span></div>
                         </div>
                         <div class="glass-panel p-5 rounded-2xl text-center">
                             <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="shunt">Shunt</span>
-                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1">{{ result.shunt }} <span class="text-xs text-slate-400">%</span></div>
+                            <div class="text-2xl font-black text-cyan-400 font-mono mt-1"><span id="val-shunt">{{ result.shunt }}</span> <span class="text-xs text-slate-400">%</span></div>
                         </div>
                     </div>
 
@@ -1184,8 +1184,8 @@ DASHBOARD_HTML = GLOBAL_CSS_JS + BACKGROUND_SVG + """
                 <div class="glass-panel p-6 rounded-3xl text-center">
                     <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="abg">Arterial Blood Gas</span>
                     <div class="mt-3 font-mono text-sm space-y-1">
-                        <div>pH: <span class="text-cyan-400 font-bold">{{ result.ph }}</span></div>
-                        <div>PaCO2: <span class="text-cyan-400 font-bold">{{ result.paco2 }} mmHg</span></div>
+                        <div>pH: <span id="val-ph" class="text-cyan-400 font-bold">{{ result.ph }}</span></div>
+                        <div>PaCO2: <span id="val-paco2" class="text-cyan-400 font-bold">{{ result.paco2 }} mmHg</span></div>
                         <div>PaO2: <span class="text-cyan-400 font-bold">{{ result.pao2 }} mmHg</span></div>
                         <div>HCO3: <span class="text-cyan-400 font-bold">{{ result.hco3 }} mEq/L</span></div>
                     </div>
@@ -1519,11 +1519,58 @@ DASHBOARD_HTML = DASHBOARD_HTML.replace('    </main>\n\n    <!-- NLP CLINICAL RE
 LYRA_MODEL = os.environ.get("LYRA_MODEL", "gpt-4.1-mini")
 LYRA_ENDPOINT = os.environ.get("LYRA_API_ENDPOINT", "https://api.openai.com/v1/responses")
 
+def _lyra_local_explanation(safe_context):
+    """Safe deterministic explanation when the external AI provider is unavailable."""
+    labels = {
+        "vt": ("Tidal volume", "the amount of gas delivered with each breath"),
+        "rr": ("Respiratory rate", "the number of breaths per minute"),
+        "pip": ("Peak inspiratory pressure", "the maximum airway pressure during inspiration"),
+        "pplat": ("Plateau pressure", "an estimate of alveolar pressure during an inspiratory pause"),
+        "peep": ("PEEP", "the pressure maintained at the end of expiration"),
+        "fio2": ("FiO2", "the inspired oxygen concentration, entered here as a percentage"),
+        "pao2": ("PaO2", "the arterial oxygen partial pressure"),
+        "paco2": ("PaCO2", "the arterial carbon dioxide partial pressure"),
+        "ph": ("pH", "the acid-base measure"),
+        "compliance": ("Compliance", "the change in volume per change in pressure"),
+        "resistance": ("Airway resistance", "the opposition to airflow"),
+        "shunt": ("Shunt", "the modeled fraction of blood not adequately oxygenated"),
+        "vd_vt": ("Dead-space fraction", "the modeled fraction of each breath that does not participate effectively in gas exchange"),
+        "minute_vent": ("Minute ventilation", "the total volume ventilated per minute"),
+    }
+    metrics = safe_context.get("metrics") or {}
+    if not metrics:
+        return ("I can explain your simulator, but I could not read the current values from the page. "
+                "Please run or refresh a simulation, then ask me again. You can also ask about tidal volume, "
+                "PEEP, plateau pressure, compliance, resistance, oxygenation, or ventilation.")
+    lines = ["Current simulator preset: " + str(safe_context.get("preset") or "not selected") + "."]
+    for key, value in metrics.items():
+        label, meaning = labels.get(key, (key.replace("_", " ").title(), ""))
+        lines.append(f"{label}: {value}. This represents {meaning}." if meaning else f"{label}: {value}.")
+    lines.append("Interpretation: consider the values together rather than in isolation. For example, compare peak and plateau pressures when assessing airway resistance versus respiratory-system compliance, and interpret PaO2 alongside FiO2. This is a simplified educational simulation, not a validated medical device or real-patient measurement.")
+    return "\n".join(lines)
+
+
+def _lyra_local_reply(message, safe_context):
+    lower = message.lower()
+    if any(x in lower for x in ("help", "commands", "what can you do")):
+        return ("I can explain respiratory physiology and the simulator values, navigate AeroLung, load pathologies, "
+                "change simulator inputs, compare presets, and review telemetry and risk indicators. Try ‘explain my current values’, "
+                "‘open telemetry’, ‘load ARDS’, or ‘set PEEP to 8’.")
+    if any(x in lower for x in ("explain", "interpret", "summar", "current values", "my values")):
+        return _lyra_local_explanation(safe_context)
+    return ("I’m available in local mode. Simulator commands and basic value explanations remain available, "
+            "but open-ended AI chat requires a valid OpenAI API key in Render under OPENAI_API_KEY. "
+            "SECRET_KEY is a separate Flask session secret, not an AI API key.")
+
+
 @app.route("/api/lyra/status")
 def lyra_api_status():
     if not _login_required():
         return {"error": "authentication_required"}, 401
-    return {"ok": True, "ai_enabled": bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("LYRA_API_KEY")), "model": LYRA_MODEL}
+    key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LYRA_API_KEY")
+    return {"ok": True, "ai_enabled": bool(key), "model": LYRA_MODEL,
+            "provider": "OpenAI Responses API", "endpoint_configured": bool(LYRA_ENDPOINT)}
+
 
 @app.route("/api/lyra/chat", methods=["POST"])
 def lyra_api_chat():
@@ -1542,37 +1589,70 @@ def lyra_api_chat():
     safe_context = {"preset": str(context.get("preset") or "not selected")[:80], "metrics": safe_metrics}
     key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LYRA_API_KEY")
     if not key:
-        if any(x in message.lower() for x in ("help", "commands", "what can you do")):
-            reply = "I can navigate AeroLung, load pathologies, change simulator inputs, compare presets, show risk and telemetry, and explain the displayed simulator values. Try ‘open telemetry’, ‘load ARDS’, ‘set PEEP to 8’, or ‘explain my current values’."
-        elif any(x in message.lower() for x in ("explain", "interpret", "summar", "current values")):
-            reply = "Current preset: " + safe_context["preset"] + ". " + "; ".join(f"{k}: {v}" for k, v in safe_metrics.items()) + ". These are simplified educational simulator outputs, not validated patient measurements."
-        else:
-            reply = "I’m in local mode. Built-in voice commands are available; configure OPENAI_API_KEY on your hosting platform to enable open-ended AI conversation. Do not enter identifiable patient information."
-        return {"ok": True, "mode": "local", "reply": reply}
+        return {"ok": True, "mode": "local", "reply": _lyra_local_reply(message, safe_context)}
+
     history = data.get("history") if isinstance(data.get("history"), list) else []
     turns = []
     for item in history[-8:]:
         if isinstance(item, dict) and item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str):
             turns.append({"role": item["role"], "content": item["content"][:1200]})
-    prompt = ("You are Lyra, a clear and careful educational respiratory-medicine assistant for medical students. Explain physiology accurately and step by step. This is an educational simulator, not a validated medical device. Never diagnose a real patient or issue patient-specific treatment orders. For emergencies advise immediate local emergency/clinical help. Do not ask for or repeat identifiable patient information. Distinguish facts from uncertainty. Context: " + json.dumps(safe_context, ensure_ascii=False))
-    body = json.dumps({"model": LYRA_MODEL, "instructions": prompt, "input": turns + [{"role": "user", "content": message}], "max_output_tokens": 700}).encode()
-    req = urllib.request.Request(LYRA_ENDPOINT, data=body, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, method="POST")
+    prompt = ("You are Lyra, a clear and careful educational respiratory-medicine assistant for medical students. "
+              "Explain physiology accurately and step by step. This is an educational simulator, not a validated medical device. "
+              "Never diagnose a real patient or issue patient-specific treatment orders. For emergencies advise immediate local emergency/clinical help. "
+              "Do not ask for or repeat identifiable patient information. Distinguish facts from uncertainty. Context: " +
+              json.dumps(safe_context, ensure_ascii=False))
+    body = json.dumps({"model": LYRA_MODEL, "instructions": prompt,
+                       "input": turns + [{"role": "user", "content": message}],
+                       "max_output_tokens": 900}).encode("utf-8")
+    req = urllib.request.Request(LYRA_ENDPOINT, data=body,
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                                 method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=35) as response:
-            result = json.loads(response.read().decode())
+        with urllib.request.urlopen(req, timeout=45) as response:
+            result = json.loads(response.read().decode("utf-8"))
         reply = result.get("output_text", "")
         if not reply:
-            reply = "\n".join(c.get("text", "") for o in result.get("output", []) for c in o.get("content", []) if c.get("type") == "output_text")
+            reply = "\n".join(c.get("text", "") for o in result.get("output", [])
+                              for c in o.get("content", []) if c.get("type") == "output_text")
         if not reply:
             raise ValueError("empty AI response")
         _audit("LYRA_AI_CHAT", "model=" + LYRA_MODEL)
         return {"ok": True, "mode": "ai", "model": LYRA_MODEL, "reply": reply}
     except urllib.error.HTTPError as exc:
-        app.logger.warning("Lyra provider HTTP error: %s", exc.code)
-        return {"error": "ai_provider_error", "message": "The AI service could not complete the request."}, 502
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
-        app.logger.warning("Lyra request failed: %s", type(exc).__name__)
-        return {"error": "ai_unavailable", "message": "Lyra AI is temporarily unavailable."}, 503
+        provider_message = ""
+        provider_code = ""
+        try:
+            err_payload = json.loads(exc.read().decode("utf-8", "replace"))
+            err_obj = err_payload.get("error", {}) if isinstance(err_payload, dict) else {}
+            provider_message = str(err_obj.get("message", ""))[:350]
+            provider_code = str(err_obj.get("code", ""))[:80]
+        except Exception:
+            pass
+        app.logger.warning("Lyra provider HTTP error status=%s code=%s message=%s", exc.code, provider_code, provider_message)
+        # Keep core simulator explanations available even when the provider rejects the API request.
+        lower = message.lower()
+        if any(x in lower for x in ("explain", "interpret", "summar", "current values", "my values", "help", "commands", "what can you do")):
+            return {"ok": True, "mode": "local_fallback",
+                    "reply": _lyra_local_reply(message, safe_context),
+                    "notice": f"AI provider returned HTTP {exc.code}; using local explanation mode."}
+        if exc.code == 401:
+            detail = "OpenAI rejected the API key. Check that OPENAI_API_KEY is a valid OpenAI API key, not your Flask SECRET_KEY."
+        elif exc.code == 429:
+            detail = "OpenAI rate limit or quota reached. Check your API usage, billing, and project limits."
+        elif exc.code == 400:
+            detail = "OpenAI rejected the request. Check LYRA_MODEL and the API request details in Render runtime logs."
+        else:
+            detail = f"The AI provider returned HTTP {exc.code}. Check Render runtime logs for the provider error."
+        return {"error": "ai_provider_error", "message": detail}, 502
+    except (urllib.error.URLError, TimeoutError) as exc:
+        app.logger.warning("Lyra connection failed: %s", type(exc).__name__)
+        if any(x in message.lower() for x in ("explain", "interpret", "summar", "current values", "my values")):
+            return {"ok": True, "mode": "local_fallback", "reply": _lyra_local_explanation(safe_context),
+                    "notice": "AI connection unavailable; showing a local simulator explanation."}
+        return {"error": "ai_unavailable", "message": "Lyra cannot reach the AI provider right now. Check Render logs and try again."}, 503
+    except (ValueError, json.JSONDecodeError) as exc:
+        app.logger.warning("Lyra response parsing failed: %s", type(exc).__name__)
+        return {"error": "ai_bad_response", "message": "The AI provider returned an unreadable response. Check Render runtime logs."}, 502
 
 LYRA_ULTIMATE_UI = r"""
 <style>
@@ -1596,7 +1676,7 @@ LYRA_ULTIMATE_UI = r"""
  function bubble(t,who){const d=document.createElement('div');d.className='lyra-ultimate-msg '+who;d.textContent=t;feed.appendChild(d);feed.scrollTop=feed.scrollHeight;}
  function speak(t){if(voiceOut&&window.speechSynthesis){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=lang();u.rate=.97;speechSynthesis.speak(u)}}
  function state(t,on){status.textContent=t;orb.classList.toggle('active',!!on)}
- function getContext(){const n=id=>{const e=document.getElementById(id);const v=parseFloat(e?.value??e?.innerText);return Number.isFinite(v)?v:null};return {preset:document.getElementById('current_preset_id')?.value||document.getElementById('preset_id')?.value||'not selected',metrics:{vt:n('vt_input'),rr:n('rr'),pip:n('pip'),pplat:n('pplat'),peep:n('peep'),fio2:n('fio2'),pao2:n('val-pao2'),paco2:n('val-paco2'),ph:n('val-ph'),compliance:n('val-compliance'),resistance:n('val-resistance'),shunt:n('val-shunt'),vd_vt:n('val-dead'),minute_vent:n('val-minute-vent')}}}
+ function getContext(){const n=id=>{const e=document.getElementById(id);const raw=e?.value??e?.innerText;const v=parseFloat(String(raw??'').replace(/[^0-9.+-]/g,''));return Number.isFinite(v)?v:null};const vt=n('vt_input'),rr=n('rr');return {preset:document.getElementById('current_preset_id')?.value||document.getElementById('preset_id')?.value||'not selected',metrics:{vt,rr,pip:n('pip'),pplat:n('pplat')??n('val-pplat'),peep:n('peep'),fio2:n('fio2'),pao2:n('val-pao2'),paco2:n('val-paco2'),ph:n('val-ph'),compliance:n('val-compliance'),resistance:n('val-resistance'),shunt:n('val-shunt'),vd_vt:n('val-dead'),minute_vent:(vt!==null&&rr!==null)?Math.round(vt*rr/1000*100)/100:null}}}
  function commandLike(t){return /^(load |open |show |go to |switch to |compare |set |new case|surprise me|give me a case|analyze |voice on|voice off|stop|sleep|cinema|save note)/i.test(t)}
  async function send(t){t=(t||'').trim();if(!t)return;bubble(t,'user');history.push({role:'user',content:t});state('Thinking…',true);
   if(commandLike(t)&&typeof processLyraCommand==='function'){try{processLyraCommand(t,localStorage.getItem('selectedLang')||'en');const reply=document.getElementById('lyra-status')?.innerText||'Command processed.';bubble(reply,'bot');history.push({role:'assistant',content:reply});speak(reply);state('Command complete',false);return}catch(e){}}
