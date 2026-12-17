@@ -2674,7 +2674,9 @@ def pitch_simulate():
     if not isinstance(data,dict) or not isinstance(data.get('inputs'),dict):return {'error':'Invalid simulation inputs.'},400
     inputs={}
     for k,default in _PITCH_DEFAULTS.items():
-        try:n=float(data['inputs'].get(k,default))
+        try:
+            if k not in data['inputs'] or isinstance(data['inputs'][k],bool): raise ValueError()
+            n=float(data['inputs'][k])
         except (TypeError,ValueError):return {'error':'Enter a valid numeric value for '+k+'.'},400
         lo,hi=_PITCH_RANGES[k]
         if not math.isfinite(n) or not lo<=n<=hi:return {'error':'Value outside educational model range: '+k+'.'},400
@@ -2683,11 +2685,29 @@ def pitch_simulate():
     if not inputs['cco2']>inputs['cao2']>inputs['cvo2']:return {'error':'Oxygen content must satisfy capillary > arterial > venous.'},400
     preset=str(data.get('preset','healthy'))
     if preset not in DISEASE_PROFILES:preset='custom'
+    # Compute from the submitted inputs, not from the selected preset. Presets are starting values only.
     result=RespiratoryEngine.calculate_simulation(inputs,preset,'','Custom respiratory model','')
-    if data.get('save') is True:
-        _save_simulation(result,inputs);_audit('SIMULATION_RUN',json.dumps({'preset_id':preset}))
     result['waveforms']=json.loads(result.pop('waveform_data'))
-    return {'ok':True,'result':result}
+    result['driving_pressure']=round(inputs['pplat']-inputs['peep'],2)
+    result['pf_ratio']=round(result['pao2']/(inputs['fio2']/100),1)
+    # Enghoff's modification of the Bohr equation: PaCO2 is modeled, PECO2 is entered.
+    # This is distinct from the heuristic dead-space fraction used to predict PaCO2.
+    result['co2_dead_space']=round(100*(result['paco2']-inputs['peco2'])/result['paco2'],1) if result['paco2']>0 and inputs['peco2']<=result['paco2'] else None
+    result['time_constant']=round(result['compliance']*result['resistance']/1000,3)
+    result['ai_description']=('Calculated from the entered values. Compliance = tidal volume / driving pressure; resistance = (peak − plateau pressure) / flow in L/s. '
+        'Gas exchange and waveforms are simplified educational estimates. The dead-space fraction used to estimate PaCO₂ is heuristic; '
+        'the separate CO₂-based estimate uses the entered mixed-expired CO₂ and modeled PaCO₂. Neither is a measured clinical result.')
+    saved=False;warning=None
+    if data.get('save') is True:
+        try:
+            _save_simulation(result,inputs);saved=True
+        except Exception:
+            traceback.print_exc();warning='Results calculated, but history could not be saved.'
+        if saved:
+            try:_audit('SIMULATION_RUN',json.dumps({'preset_id':preset}))
+            except Exception:traceback.print_exc()
+    return {'ok':True,'result':result,'inputs':inputs,'saved':saved,'warning':warning}
+
 
 # The legacy research route is now explicitly separate; ensure its view opens and has a real return path.
 DASHBOARD_HTML=DASHBOARD_HTML.replace("research=path==='/research-studio'", "research=path==='/research-studio'||path==='/research-experiments'")
@@ -2917,6 +2937,44 @@ for _n in ('AEGIS_HTML','DASHBOARD_HTML'):
     _t=_t.replace("const a=node('span',m[1]);parent.append(a)", "let a=node('span',m[1]);try{const u=new URL(m[2]);if((u.protocol==='https:'||u.protocol==='http:')&&!u.username&&!u.password){a=node('a',m[1]);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';a.style.textDecoration='underline'}}catch(e){}parent.append(a)")
     _t=_t.replace('</body>','{% raw %}'+_LIVE_CLIENT+'{% endraw %}</body>',1)
     globals()[_n]=_t
+
+
+# Reliable live respiratory calculations: preserve the shell, AI and existing numerical engine.
+_RESP_FORM_STYLE=r"""<style>
+#pitch-resp-status{min-height:2.6em;line-height:1.5;margin:10px 0 0;font-size:13px!important}#pitch-resp-status[data-state=error]{color:#a33627!important;font-weight:600}#pitch-resp-status[data-state=ready]{color:#426342!important}#pitch-resp-status[data-state=busy]{color:#826132!important}#pitch-result-label{line-height:1.4}#pitch-metrics[data-stale=true],#pitch-waveforms[data-stale=true]{opacity:.38}#pitch-resp-form .pitch-actions{flex-wrap:wrap}#pitch-run-note{font-size:12px;line-height:1.5;color:#726754;margin:8px 0}#pitch-results-notice{font-size:12px;line-height:1.4;color:#74684f;margin:8px 0}#pitch-results-notice[data-state=error]{color:#a33627}#pitch-clear-baseline{margin-top:6px}#pitch-resp-form input:invalid{border-color:#ac5346!important}
+</style>"""
+# Replace the original submit-only controller, not the other code in this script.
+_begin=AEGIS_HTML.index("$('pitch-baseline').onclick=()=>{baseline=JSON.parse(JSON.stringify(current));renderComparison()};function fill(key)")
+_end=AEGIS_HTML.index("const askResp=",_begin)
+_RESP_CONTROLLER=r"""
+const form=$('pitch-resp-form'),status=$('pitch-resp-status'),runButton=form.querySelector('[type=submit]'),resultNotice=make('p',undefined,'pitch-muted');resultNotice.id='pitch-results-notice';resultNotice.setAttribute('role','status');$('pitch-metrics').before(resultNotice);
+let selectedPreset='healthy',revision=0,timer=null,controller=null,validResult=false,dirty=false;
+const saveButton=make('button','Save run','pitch-btn');saveButton.type='button';saveButton.id='pitch-save-run';saveButton.disabled=true;runButton.after(saveButton);runButton.textContent='Calculate now';
+const note=make('p','Results update automatically as you change valid inputs. Saving is optional.','pitch-muted');note.id='pitch-run-note';form.prepend(note);
+const clear=make('button','Clear baseline','pitch-btn');clear.type='button';clear.id='pitch-clear-baseline';clear.hidden=true;$('pitch-baseline-status').after(clear);clear.onclick=()=>{baseline=null;clear.hidden=true;$('pitch-baseline-status').textContent='';renderComparison()};
+function sayStatus(msg,state){status.textContent=msg;status.dataset.state=state;resultNotice.textContent=msg;resultNotice.dataset.state=state;}
+function setFresh(fresh){validResult=fresh;$('pitch-metrics').dataset.stale=String(!fresh);$('pitch-waveforms').dataset.stale=String(!fresh);$('pitch-baseline').disabled=!fresh;saveButton.disabled=!fresh;$('pitch-explain').disabled=!fresh;$('pitch-comparison').hidden=!fresh||!baseline;if(!fresh){current=null;lastInputs=null;$('pitch-result-label').textContent='Awaiting valid calculation';$('pitch-condition').textContent='Model interpretation';$('pitch-description').textContent='Enter valid inputs to calculate the model.';}}
+function fill(key){const p=presets[key]||presets.healthy;for(const [k] of fields) $('pitch-input-'+k).value=p[mapping[k]];selectedPreset=key in presets?key:'healthy';model.value=key in presets?key:'custom';dirty=false;}
+function collect(){const inputs={};for(const [k,label] of fields){const e=$('pitch-input-'+k),v=e.value.trim(),n=Number(v);if(!v||!Number.isFinite(n)||n<Number(e.min)||n>Number(e.max))throw Error(label+': enter a value between '+e.min+' and '+e.max+'.');inputs[k]=n}if(inputs.pip<inputs.pplat+1||inputs.pplat<inputs.peep+1)throw Error('Peak pressure must exceed plateau pressure, and plateau pressure must exceed PEEP, by at least 1 cmH₂O.');if(!(inputs.cco2>inputs.cao2&&inputs.cao2>inputs.cvo2))throw Error('Oxygen content must satisfy capillary > arterial > venous.');return inputs;}
+function invalidate(msg){revision++;clearTimeout(timer);if(controller)controller.abort();setFresh(false);runButton.disabled=false;runButton.removeAttribute('aria-busy');sayStatus(msg||'Inputs changed. Updating results…','busy')}
+async function calc(save=false){clearTimeout(timer);const id=++revision;if(controller)controller.abort();controller=new AbortController();let inputs;try{inputs=collect()}catch(e){setFresh(false);sayStatus(e.message,'error');return}setFresh(false);sayStatus(save?'Calculating and saving…':'Calculating…','busy');runButton.setAttribute('aria-busy','true');try{const response=await fetch('/api/respiratory/simulate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({preset:model.value,inputs,save}),signal:controller.signal});let data;try{data=await response.json()}catch(e){throw Error(response.status===401||response.redirected?'Your session expired. Sign in again.':'The server did not return calculation results. Try again.')}if(id!==revision)return;if(!response.ok||!data.ok)throw Error(data.error||'Calculation failed.');if(!data.result||!data.inputs)throw Error('The server did not confirm the submitted inputs.');for(const [k] of fields)if(Number(data.inputs[k])!==inputs[k])throw Error('Returned inputs do not match this run. Calculate again.');lastInputs={...data.inputs};display(data.result);setFresh(true);renderComparison();$('pitch-result-label').textContent=(model.value==='custom'?'Custom inputs':(profileLabels[model.value]||model.value))+' · Updated just now';sayStatus(data.warning||(save&&data.saved?'Simulation calculated and saved.':'Results updated from your inputs.'),data.warning?'error':'ready');}catch(e){if(id!==revision||e.name==='AbortError')return;setFresh(false);sayStatus(e.message||'Unable to calculate.','error')}finally{if(id===revision){runButton.disabled=false;runButton.removeAttribute('aria-busy')}}}
+$('pitch-baseline').onclick=()=>{if(!validResult||!current)return;baseline=JSON.parse(JSON.stringify(current));clear.hidden=false;renderComparison()};
+model.onchange=()=>{invalidate();if(model.value!=='custom')fill(model.value);else dirty=true;calc(false)};
+form.addEventListener('input',e=>{if(!e.target.matches('input'))return;dirty=true;model.value='custom';invalidate();timer=setTimeout(()=>calc(false),350)});
+// Do not let native hidden-field validation suppress feedback on custom values.
+form.noValidate=true;form.onsubmit=e=>{e.preventDefault();calc(false)};saveButton.onclick=()=>calc(true);
+$('pitch-resp-reset').onclick=()=>{invalidate();fill(selectedPreset);calc(false)};fill('healthy');setFresh(false);
+const respView=$('view-respiratory');let wasVisible=false;function activateResp(){const visible=!respView.hidden;if(visible&&!wasVisible&&!validResult)calc(false);wasVisible=visible;}new MutationObserver(activateResp).observe(respView,{attributes:true,attributeFilter:['hidden']});activateResp();
+"""
+AEGIS_HTML=AEGIS_HTML[:_begin]+_RESP_CONTROLLER+AEGIS_HTML[_end:]
+# Add explicit derived measures to the already-rendered metrics (null = not computable).
+_old_metrics="['shunt','Shunt estimate','%']];function svg"
+assert _old_metrics in AEGIS_HTML
+AEGIS_HTML=AEGIS_HTML.replace(_old_metrics,"['shunt','Shunt estimate','%'],['driving_pressure','Driving pressure','cmH₂O'],['pf_ratio','Estimated P/F ratio','mmHg'],['time_constant','Time constant','s'],['co2_dead_space','CO₂-based dead space','%']];function svg",1)
+AEGIS_HTML=AEGIS_HTML.replace("Number(r[k]).toFixed(k==='ph'?2:1)","r[k]==null?'N/A':Number(r[k]).toFixed(k==='ph'?2:k==='time_constant'?3:1)",1)
+AEGIS_HTML=AEGIS_HTML.replace("['hco3','vd_vt','shunt'].includes(k)","['hco3','vd_vt','shunt','driving_pressure','pf_ratio','time_constant','co2_dead_space'].includes(k)",1)
+AEGIS_HTML=AEGIS_HTML.replace("let d=Number(current[k])-Number(baseline[k]);return [n+' '+u,Number(baseline[k]).toFixed(2),Number(current[k]).toFixed(2),(d>0?'+':'')+d.toFixed(2)]", "let a=baseline[k],b=current[k],d=Number(b)-Number(a);return [n+' '+u,a==null?'N/A':Number(a).toFixed(2),b==null?'N/A':Number(b).toFixed(2),a==null||b==null?'N/A':(d>0?'+':'')+d.toFixed(2)]",1)
+AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_RESP_FORM_STYLE+'{% endraw %}</body>',1)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
