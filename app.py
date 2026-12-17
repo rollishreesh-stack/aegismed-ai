@@ -3,6 +3,8 @@ import math
 import json
 import sqlite3
 import traceback
+import urllib.request
+import urllib.error
 from flask import Flask, request, redirect, url_for, session, flash, render_template_string, Response
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -1508,6 +1510,108 @@ setInterval(()=>{try{nexus3ClinicalLens();}catch(e){}},1000);
 </script>
 """
 DASHBOARD_HTML = DASHBOARD_HTML.replace('    </main>\n\n    <!-- NLP CLINICAL RECORD ANALYZER MODAL -->', ADVANCED_COMMAND_CENTER + '\n    </main>\n\n    <!-- NLP CLINICAL RECORD ANALYZER MODAL -->')
+
+# Additive Lyra interface; existing dashboard markup remains unchanged.
+# ==========================================
+# LYRA ULTIMATE ADDITIVE MODULE
+# Keeps the existing AeroLung code and adds optional AI chat + hands-free voice.
+# ==========================================
+LYRA_MODEL = os.environ.get("LYRA_MODEL", "gpt-4.1-mini")
+LYRA_ENDPOINT = os.environ.get("LYRA_API_ENDPOINT", "https://api.openai.com/v1/responses")
+
+@app.route("/api/lyra/status")
+def lyra_api_status():
+    if not _login_required():
+        return {"error": "authentication_required"}, 401
+    return {"ok": True, "ai_enabled": bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("LYRA_API_KEY")), "model": LYRA_MODEL}
+
+@app.route("/api/lyra/chat", methods=["POST"])
+def lyra_api_chat():
+    if not _login_required():
+        return {"error": "authentication_required"}, 401
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message") or "").strip()
+    if not message:
+        return {"error": "empty_message"}, 400
+    if len(message) > 4000:
+        return {"error": "message_too_long"}, 413
+    context = data.get("context") if isinstance(data.get("context"), dict) else {}
+    metrics = context.get("metrics") if isinstance(context.get("metrics"), dict) else {}
+    allowed = {"vt", "rr", "pip", "pplat", "peep", "fio2", "pao2", "paco2", "ph", "compliance", "resistance", "shunt", "vd_vt", "minute_vent"}
+    safe_metrics = {k: v for k, v in metrics.items() if k in allowed and isinstance(v, (int, float)) and math.isfinite(v)}
+    safe_context = {"preset": str(context.get("preset") or "not selected")[:80], "metrics": safe_metrics}
+    key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LYRA_API_KEY")
+    if not key:
+        if any(x in message.lower() for x in ("help", "commands", "what can you do")):
+            reply = "I can navigate AeroLung, load pathologies, change simulator inputs, compare presets, show risk and telemetry, and explain the displayed simulator values. Try ‘open telemetry’, ‘load ARDS’, ‘set PEEP to 8’, or ‘explain my current values’."
+        elif any(x in message.lower() for x in ("explain", "interpret", "summar", "current values")):
+            reply = "Current preset: " + safe_context["preset"] + ". " + "; ".join(f"{k}: {v}" for k, v in safe_metrics.items()) + ". These are simplified educational simulator outputs, not validated patient measurements."
+        else:
+            reply = "I’m in local mode. Built-in voice commands are available; configure OPENAI_API_KEY on your hosting platform to enable open-ended AI conversation. Do not enter identifiable patient information."
+        return {"ok": True, "mode": "local", "reply": reply}
+    history = data.get("history") if isinstance(data.get("history"), list) else []
+    turns = []
+    for item in history[-8:]:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str):
+            turns.append({"role": item["role"], "content": item["content"][:1200]})
+    prompt = ("You are Lyra, a clear and careful educational respiratory-medicine assistant for medical students. Explain physiology accurately and step by step. This is an educational simulator, not a validated medical device. Never diagnose a real patient or issue patient-specific treatment orders. For emergencies advise immediate local emergency/clinical help. Do not ask for or repeat identifiable patient information. Distinguish facts from uncertainty. Context: " + json.dumps(safe_context, ensure_ascii=False))
+    body = json.dumps({"model": LYRA_MODEL, "instructions": prompt, "input": turns + [{"role": "user", "content": message}], "max_output_tokens": 700}).encode()
+    req = urllib.request.Request(LYRA_ENDPOINT, data=body, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            result = json.loads(response.read().decode())
+        reply = result.get("output_text", "")
+        if not reply:
+            reply = "\n".join(c.get("text", "") for o in result.get("output", []) for c in o.get("content", []) if c.get("type") == "output_text")
+        if not reply:
+            raise ValueError("empty AI response")
+        _audit("LYRA_AI_CHAT", "model=" + LYRA_MODEL)
+        return {"ok": True, "mode": "ai", "model": LYRA_MODEL, "reply": reply}
+    except urllib.error.HTTPError as exc:
+        app.logger.warning("Lyra provider HTTP error: %s", exc.code)
+        return {"error": "ai_provider_error", "message": "The AI service could not complete the request."}, 502
+    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        app.logger.warning("Lyra request failed: %s", type(exc).__name__)
+        return {"error": "ai_unavailable", "message": "Lyra AI is temporarily unavailable."}, 503
+
+LYRA_ULTIMATE_UI = r"""
+<style>
+#lyra-ultimate-launcher{position:fixed;right:22px;bottom:22px;z-index:180;padding:13px 18px;border-radius:999px;background:linear-gradient(120deg,#6d5dfc,#0891b2);color:white;font-size:11px;font-weight:900;letter-spacing:.12em;box-shadow:0 10px 40px #4f46e566;border:1px solid #ffffff33}
+#lyra-ultimate-panel{position:fixed;inset:0;z-index:190;background:#020617dd;backdrop-filter:blur(20px);display:none;align-items:center;justify-content:center;padding:14px}
+#lyra-ultimate-panel.open{display:flex}#lyra-ultimate-card{width:min(900px,100%);height:min(780px,95vh);display:grid;grid-template-rows:auto 1fr auto;overflow:hidden;background:linear-gradient(145deg,#0f172a,#020617);border:1px solid #ffffff22;border-radius:25px;box-shadow:0 25px 100px #000b}
+#lyra-ultimate-messages{overflow:auto;padding:18px;display:flex;flex-direction:column;gap:10px}.lyra-ultimate-msg{max-width:86%;padding:12px 15px;border-radius:16px;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}.lyra-ultimate-msg.user{align-self:flex-end;background:#164e63;color:#ecfeff}.lyra-ultimate-msg.bot{align-self:flex-start;background:#1e1b4b;color:#f5f3ff}
+#lyra-ultimate-orb{width:76px;height:76px;border-radius:50%;margin:12px auto;background:radial-gradient(circle at 35% 30%,#fff,#a5f3fc 18%,#6366f1 48%,#7c3aed 75%,#090b1a);box-shadow:0 0 48px #6366f177;animation:lyraPulse 2.8s ease-in-out infinite}#lyra-ultimate-orb.active{animation-duration:.6s;box-shadow:0 0 80px #22d3eeaa}@keyframes lyraPulse{50%{transform:scale(1.08);filter:hue-rotate(30deg)}}.lyra-u-btn{padding:10px 13px;border-radius:11px;border:1px solid #ffffff22;background:#ffffff0b;color:#e2e8f0;font-size:10px;font-weight:800}
+@media(max-width:600px){#lyra-ultimate-card{height:96vh}.lyra-ultimate-msg{max-width:96%}}
+</style>
+<button id="lyra-ultimate-launcher" onclick="lyraUltimateOpen()">✦ LYRA AI</button>
+<div id="lyra-ultimate-panel" role="dialog" aria-modal="true" aria-label="Lyra voice assistant"><div id="lyra-ultimate-card">
+<header class="p-4 border-b border-white/10 flex justify-between items-center gap-3"><div><div class="text-[10px] uppercase tracking-[.25em] text-cyan-300 font-black">AEROLUNG • PERSONAL ASSISTANT</div><div class="text-xl font-black text-white">Lyra <span class="text-violet-300">Ultimate</span></div><div id="lyra-ultimate-status" class="text-[10px] text-slate-400">Ready • text and voice</div></div><div class="flex gap-2"><button class="lyra-u-btn" onclick="lyraUltimateVoiceToggle()">VOICE: ON</button><button class="lyra-u-btn" onclick="lyraUltimateClose()">CLOSE ✕</button></div></header>
+<div class="overflow-hidden flex flex-col"><div class="text-center pt-2"><div id="lyra-ultimate-orb"></div><div class="text-[9px] uppercase tracking-widest text-violet-300 font-black">Wake phrase: “Hey Lyra”</div><div class="text-[10px] text-slate-500">Start listening with the microphone button. Microphone permission required.</div></div><div id="lyra-ultimate-messages" aria-live="polite"><div class="lyra-ultimate-msg bot">Hello! Ask me about respiratory physiology, your simulator values, or say “Hey Lyra” followed by a command.</div></div><div class="px-3 pb-3 flex flex-wrap gap-2 justify-center"><button class="lyra-u-btn" onclick="lyraUltimateQuick('Explain my current values')">EXPLAIN VALUES</button><button class="lyra-u-btn" onclick="lyraUltimateQuick('Open telemetry')">TELEMETRY</button><button class="lyra-u-btn" onclick="lyraUltimateQuick('Show risk')">RISK LENS</button><button class="lyra-u-btn" onclick="lyraUltimateQuick('What can you do?')">HELP</button></div></div>
+<footer class="p-4 border-t border-white/10"><div class="flex gap-2"><button id="lyra-ultimate-mic" class="lyra-u-btn" onclick="lyraUltimateListenToggle()">🎙</button><input id="lyra-ultimate-input" class="glass-input rounded-xl px-4 py-3 text-sm flex-1 min-w-0" placeholder="Talk to Lyra or type a question…" onkeydown="if(event.key==='Enter')lyraUltimateSend()"><button class="lyra-u-btn" onclick="lyraUltimateSend()">SEND</button></div><div class="text-[9px] text-slate-500 mt-2 text-center">Educational support only, not diagnosis or real-time patient management. Do not enter identifiable patient information. AI mode sends messages to your configured AI provider.</div></footer>
+</div></div>
+<script>
+(function(){
+ const panel=document.getElementById('lyra-ultimate-panel'),feed=document.getElementById('lyra-ultimate-messages'),status=document.getElementById('lyra-ultimate-status'),orb=document.getElementById('lyra-ultimate-orb');let listening=false,rec=null,wakePending=false,voiceOut=true,history=[];
+ const lang=()=>({en:'en-US',es:'es-ES',fr:'fr-FR'}[localStorage.getItem('selectedLang')||'en']||'en-US');
+ function bubble(t,who){const d=document.createElement('div');d.className='lyra-ultimate-msg '+who;d.textContent=t;feed.appendChild(d);feed.scrollTop=feed.scrollHeight;}
+ function speak(t){if(voiceOut&&window.speechSynthesis){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=lang();u.rate=.97;speechSynthesis.speak(u)}}
+ function state(t,on){status.textContent=t;orb.classList.toggle('active',!!on)}
+ function getContext(){const n=id=>{const e=document.getElementById(id);const v=parseFloat(e?.value??e?.innerText);return Number.isFinite(v)?v:null};return {preset:document.getElementById('current_preset_id')?.value||document.getElementById('preset_id')?.value||'not selected',metrics:{vt:n('vt_input'),rr:n('rr'),pip:n('pip'),pplat:n('pplat'),peep:n('peep'),fio2:n('fio2'),pao2:n('val-pao2'),paco2:n('val-paco2'),ph:n('val-ph'),compliance:n('val-compliance'),resistance:n('val-resistance'),shunt:n('val-shunt'),vd_vt:n('val-dead'),minute_vent:n('val-minute-vent')}}}
+ function commandLike(t){return /^(load |open |show |go to |switch to |compare |set |new case|surprise me|give me a case|analyze |voice on|voice off|stop|sleep|cinema|save note)/i.test(t)}
+ async function send(t){t=(t||'').trim();if(!t)return;bubble(t,'user');history.push({role:'user',content:t});state('Thinking…',true);
+  if(commandLike(t)&&typeof processLyraCommand==='function'){try{processLyraCommand(t,localStorage.getItem('selectedLang')||'en');const reply=document.getElementById('lyra-status')?.innerText||'Command processed.';bubble(reply,'bot');history.push({role:'assistant',content:reply});speak(reply);state('Command complete',false);return}catch(e){}}
+  try{const r=await fetch('/api/lyra/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({message:t,context:getContext(),history:history.slice(-8)})});const d=await r.json();if(!r.ok)throw Error(d.message||'Lyra could not respond.');const reply=d.reply||'No response.';bubble(reply,'bot');history.push({role:'assistant',content:reply});history=history.slice(-16);speak(reply);state(d.mode==='ai'?'AI connected • '+(d.model||'ready'):'Local mode • configure AI key for open chat',false)}catch(e){bubble(e.message||'Connection error.','bot');state('Connection issue',false)}}
+ window.lyraUltimateOpen=()=>{panel.classList.add('open');document.getElementById('lyra-ultimate-input')?.focus()};window.lyraUltimateClose=()=>{panel.classList.remove('open');if(listening)stop()};window.lyraUltimateQuick=t=>send(t);window.lyraUltimateSend=()=>{const e=document.getElementById('lyra-ultimate-input');const t=e.value;e.value='';send(t)};
+ window.lyraUltimateVoiceToggle=()=>{voiceOut=!voiceOut;const b=document.querySelector('#lyra-ultimate-card header button');if(b)b.textContent='VOICE: '+(voiceOut?'ON':'OFF');if(!voiceOut&&speechSynthesis)speechSynthesis.cancel()};
+ function stop(){listening=false;wakePending=false;try{rec?.stop()}catch(e){}rec=null;document.getElementById('lyra-ultimate-mic').textContent='🎙';state('Voice standby',false)}
+ function start(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){state('Speech recognition unavailable. Use Chrome or Edge.',false);return}if(!window.isSecureContext&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1'){state('Voice input requires HTTPS or localhost.',false);return}rec=new SR();rec.continuous=true;rec.interimResults=false;rec.lang=lang();rec.onstart=()=>{listening=true;document.getElementById('lyra-ultimate-mic').textContent='■';state('Listening for “Hey Lyra”…',true)};rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){if(!e.results[i].isFinal)continue;const heard=e.results[i][0].transcript.trim();const m=heard.match(/(?:hey |hi |okay |ok )?lyra[\s,:-]*(.*)$/i);if(wakePending){wakePending=false;send(heard)}else if(m){const cmd=(m[1]||'').trim();if(cmd)send(cmd);else{wakePending=true;state('I’m listening. What would you like?',true);speak('I’m listening.')}}}};rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){state('Microphone permission denied. Allow access in browser settings.',false);stop()}else if(e.error!=='no-speech')state('Voice issue: '+e.error,false)};rec.onend=()=>{if(listening){try{rec.start()}catch(e){stop()}}};try{rec.start()}catch(e){state('Could not start microphone. Try again.',false)}}
+ window.lyraUltimateListenToggle=()=>listening?stop():start();window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key.toLowerCase()==='y'){e.preventDefault();window.lyraUltimateOpen()}if(e.key==='Escape'&&panel.classList.contains('open'))window.lyraUltimateClose()});window.addEventListener('beforeunload',()=>{try{rec?.stop()}catch(e){}});
+})();
+</script>
+"""
+
+# Attach the optional assistant after its HTML/JavaScript has been defined.
+DASHBOARD_HTML = DASHBOARD_HTML.replace('</body>', LYRA_ULTIMATE_UI + '\n</body>')
 
 @app.route('/api/nexus/history')
 def nexus_history():
