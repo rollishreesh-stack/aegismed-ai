@@ -1520,47 +1520,84 @@ LYRA_MODEL = os.environ.get("LYRA_MODEL", "gpt-4.1-mini")
 LYRA_ENDPOINT = os.environ.get("LYRA_API_ENDPOINT", "https://api.openai.com/v1/responses")
 
 def _lyra_local_explanation(safe_context):
-    """Safe deterministic explanation when the external AI provider is unavailable."""
+    """Explain the currently supplied simulator values using deterministic local logic."""
     labels = {
-        "vt": ("Tidal volume", "the amount of gas delivered with each breath"),
-        "rr": ("Respiratory rate", "the number of breaths per minute"),
-        "pip": ("Peak inspiratory pressure", "the maximum airway pressure during inspiration"),
-        "pplat": ("Plateau pressure", "an estimate of alveolar pressure during an inspiratory pause"),
-        "peep": ("PEEP", "the pressure maintained at the end of expiration"),
-        "fio2": ("FiO2", "the inspired oxygen concentration, entered here as a percentage"),
-        "pao2": ("PaO2", "the arterial oxygen partial pressure"),
-        "paco2": ("PaCO2", "the arterial carbon dioxide partial pressure"),
-        "ph": ("pH", "the acid-base measure"),
-        "compliance": ("Compliance", "the change in volume per change in pressure"),
-        "resistance": ("Airway resistance", "the opposition to airflow"),
-        "shunt": ("Shunt", "the modeled fraction of blood not adequately oxygenated"),
-        "vd_vt": ("Dead-space fraction", "the modeled fraction of each breath that does not participate effectively in gas exchange"),
-        "minute_vent": ("Minute ventilation", "the total volume ventilated per minute"),
+        "vt": ("Tidal volume", "gas volume delivered with each breath", "mL"),
+        "rr": ("Respiratory rate", "number of breaths per minute", "/min"),
+        "pip": ("Peak inspiratory pressure", "maximum airway pressure during inspiration", "cmH2O"),
+        "pplat": ("Plateau pressure", "approximation of alveolar pressure during an inspiratory pause", "cmH2O"),
+        "peep": ("PEEP", "pressure maintained at end-expiration to help prevent alveolar collapse", "cmH2O"),
+        "fio2": ("FiO2", "inspired oxygen concentration", "%"),
+        "pao2": ("PaO2", "arterial oxygen partial pressure", "mmHg"),
+        "paco2": ("PaCO2", "arterial carbon-dioxide partial pressure", "mmHg"),
+        "ph": ("pH", "measure of acidity or alkalinity", ""),
+        "compliance": ("Compliance", "change in volume per change in pressure; lower values indicate a stiffer respiratory system", "mL/cmH2O"),
+        "resistance": ("Airway resistance", "opposition to airflow; higher values mean more pressure is needed to move gas", "cmH2O/L/s"),
+        "shunt": ("Shunt", "modeled fraction of blood that is not adequately oxygenated", "%"),
+        "vd_vt": ("Dead-space fraction", "modeled fraction of tidal volume that does not participate effectively in gas exchange", ""),
+        "minute_vent": ("Minute ventilation", "total volume moved in and out of the lungs each minute", "L/min"),
     }
     metrics = safe_context.get("metrics") or {}
     if not metrics:
-        return ("I can explain your simulator, but I could not read the current values from the page. "
-                "Please run or refresh a simulation, then ask me again. You can also ask about tidal volume, "
-                "PEEP, plateau pressure, compliance, resistance, oxygenation, or ventilation.")
-    lines = ["Current simulator preset: " + str(safe_context.get("preset") or "not selected") + "."]
+        return ("I can explain your simulator, but the page did not send readable numeric values. "
+                "Check that a simulation is loaded and ask again. You can also ask about compliance, "
+                "airway resistance, PEEP, plateau pressure, oxygenation, ventilation, ARDS, asthma or COPD.")
+    lines = ["LOCAL SIMULATOR REVIEW", "Preset: " + str(safe_context.get("preset") or "not selected")]
     for key, value in metrics.items():
-        label, meaning = labels.get(key, (key.replace("_", " ").title(), ""))
-        lines.append(f"{label}: {value}. This represents {meaning}." if meaning else f"{label}: {value}.")
-    lines.append("Interpretation: consider the values together rather than in isolation. For example, compare peak and plateau pressures when assessing airway resistance versus respiratory-system compliance, and interpret PaO2 alongside FiO2. This is a simplified educational simulation, not a validated medical device or real-patient measurement.")
+        label, meaning, unit = labels.get(key, (key.replace("_", " ").title(), "", ""))
+        display = f"{value:g}" if isinstance(value, (int, float)) else str(value)
+        lines.append(f"• {label}: {display}{(' ' + unit) if unit else ''} — {meaning}.")
+    m = metrics
+    if isinstance(m.get("pplat"), (int, float)) and isinstance(m.get("peep"), (int, float)):
+        dp = m["pplat"] - m["peep"]
+        lines.append(f"• Driving pressure (Pplat − PEEP): {dp:.1f} cmH2O. Interpret alongside the clinical/simulation context; it is not a stand-alone target.")
+    if isinstance(m.get("pao2"), (int, float)) and isinstance(m.get("fio2"), (int, float)) and m["fio2"] > 0:
+        fio2_fraction = m["fio2"] / 100 if m["fio2"] > 1 else m["fio2"]
+        pf = m["pao2"] / fio2_fraction
+        lines.append(f"• Approximate PaO2/FiO2 ratio: {pf:.0f} mmHg (using FiO2 as a fraction). This is an oxygenation descriptor, not a diagnosis by itself.")
+    if isinstance(m.get("vt"), (int, float)) and isinstance(m.get("rr"), (int, float)):
+        mv = m["vt"] * m["rr"] / 1000
+        lines.append(f"• Calculated minute ventilation from VT × RR: {mv:.2f} L/min.")
+    if isinstance(m.get("pip"), (int, float)) and isinstance(m.get("pplat"), (int, float)):
+        gap = m["pip"] - m["pplat"]
+        lines.append(f"• PIP − plateau pressure: {gap:.1f} cmH2O. A larger gap can suggest a greater resistive component in this simplified model.")
+    lines.append("Educational interpretation: assess values together, trends and waveforms. These are simulated values, not validated measurements or patient-specific treatment advice.")
     return "\n".join(lines)
 
 
 def _lyra_local_reply(message, safe_context):
-    lower = message.lower()
-    if any(x in lower for x in ("help", "commands", "what can you do")):
-        return ("I can explain respiratory physiology and the simulator values, navigate AeroLung, load pathologies, "
-                "change simulator inputs, compare presets, and review telemetry and risk indicators. Try ‘explain my current values’, "
-                "‘open telemetry’, ‘load ARDS’, or ‘set PEEP to 8’.")
-    if any(x in lower for x in ("explain", "interpret", "summar", "current values", "my values")):
+    """Offline respiratory-medicine knowledge helper; no external API or billing required."""
+    q = (message or "").lower().strip()
+    if any(x in q for x in ("help", "commands", "what can you do", "capabilities")):
+        return ("LYRA CORE • LOCAL MODE\nI can explain current simulator values; teach respiratory mechanics; "
+                "explain compliance, resistance, PEEP, plateau and driving pressure; discuss oxygenation, "
+                "ventilation, ABGs, asthma, COPD and ARDS; and help with basic simulator commands. "
+                "Try: ‘Explain my current values’, ‘What is compliance?’, ‘Explain PEEP’, ‘What is the P/F ratio?’, or ‘Explain respiratory acidosis’. "
+                "Open-ended questions can use the optional OpenAI connection when its key, billing and quota are available.")
+    if any(x in q for x in ("explain my current", "current values", "my values", "explain values", "interpret values", "simulator values", "summarize values")):
         return _lyra_local_explanation(safe_context)
-    return ("I’m available in local mode. Simulator commands and basic value explanations remain available, "
-            "but open-ended AI chat requires a valid OpenAI API key in Render under OPENAI_API_KEY. "
-            "SECRET_KEY is a separate Flask session secret, not an AI API key.")
+
+    knowledge = [
+        (("compliance", "stiff lung", "lung stiffness"), "RESPIRATORY COMPLIANCE\nCompliance describes how easily the respiratory system expands: C = change in volume / change in pressure. Low compliance means a stiffer system and generally requires more pressure for a given volume. Causes discussed in teaching include ARDS, pulmonary edema, atelectasis and pulmonary fibrosis. High compliance can occur with loss of elastic recoil, as in emphysema. Interpret static/dynamic compliance according to the measurement method."),
+        (("resistance", "airway resistance", "bronchospasm"), "AIRWAY RESISTANCE\nAirway resistance is opposition to airflow. It rises with bronchoconstriction, secretions, airway narrowing or a kinked/obstructed tube. In a simplified ventilator interpretation, increased resistive pressure can widen the difference between peak inspiratory pressure and plateau pressure. Compare waveforms and exclude equipment causes in real clinical settings."),
+        (("peep", "positive end expiratory"), "PEEP\nPositive end-expiratory pressure is pressure maintained at end-expiration. It can help keep recruitable alveoli open and improve oxygenation, but excessive PEEP may overdistend lung units or impair venous return. Effects depend on recruitability, lung mechanics and hemodynamics; no single value is universally appropriate."),
+        (("plateau", "pplat", "driving pressure"), "PLATEAU & DRIVING PRESSURE\nPlateau pressure is measured during an inspiratory hold when flow is zero and, under suitable conditions, approximates alveolar pressure. Driving pressure is plateau pressure minus total PEEP. It reflects the pressure change associated with delivering tidal volume across the respiratory system. The simulator's calculation is educational and should not be treated as a patient-specific target."),
+        (("fio2", "pao2", "pf ratio", "p/f ratio", "oxygenation"), "OXYGENATION & P/F RATIO\nFiO2 is the fraction of inspired oxygen; PaO2 is arterial oxygen partial pressure. P/F ratio = PaO2 / FiO2 expressed as a fraction (for example, 80 mmHg / 0.40 = 200 mmHg). It describes oxygenation impairment, but interpretation depends on clinical context and the criteria being applied. Ensure FiO2 is entered consistently as percent or fraction."),
+        (("paco2", "co2", "ventilation", "minute ventilation", "alveolar ventilation"), "VENTILATION & CO2\nPaCO2 is strongly related to alveolar ventilation relative to CO2 production. In a simplified steady-state model, increasing effective alveolar ventilation tends to lower PaCO2; decreasing it tends to raise PaCO2. Minute ventilation is VT × RR, but dead space means minute ventilation is not the same as alveolar ventilation."),
+        (("abg", "acid base", "acidosis", "alkalosis", "ph"), "ABG APPROACH\nStart with pH: below 7.35 indicates acidemia and above 7.45 indicates alkalemia (reference ranges vary by lab). Then assess PaCO2 and bicarbonate to identify the primary respiratory or metabolic process, and check whether compensation is appropriate. Finally assess oxygenation and clinical context. A single simulator value cannot establish a real patient's diagnosis."),
+        (("asthma", "copd", "obstructive"), "OBSTRUCTIVE PHYSIOLOGY: ASTHMA & COPD\nAirflow obstruction increases expiratory resistance and can prolong lung emptying. If expiration is incomplete before the next breath, air trapping and intrinsic PEEP (auto-PEEP) may develop. Flow-time waveform: expiratory flow may fail to return to zero before the next inspiration. Asthma is typically variable/reversible; COPD includes persistent airflow limitation and may involve emphysema and/or chronic bronchitis."),
+        (("ards", "acute respiratory distress"), "ARDS & RESTRICTIVE PHYSIOLOGY\nARDS is an acute diffuse inflammatory lung injury associated with increased permeability, pulmonary edema and reduced aerated lung volume, often producing reduced compliance and impaired oxygenation. Ventilator teaching commonly emphasizes lung-protective principles, careful pressure/volume assessment and individualized PEEP; this assistant does not provide patient-specific ventilator orders."),
+        (("dead space", "vd/vt", "deadspace"), "DEAD SPACE\nDead space is ventilation that does not effectively participate in CO2 exchange. Anatomic dead space is conducting airways; alveolar dead space is ventilated but poorly perfused alveoli. Increased dead-space fraction can reduce ventilatory efficiency and increase the ventilation needed to eliminate CO2."),
+        (("shunt",), "SHUNT\nA shunt is perfusion of lung regions that receive little or no ventilation, creating venous admixture. Supplemental oxygen may have limited effect when a substantial true shunt is present. Distinguish shunt from low V/Q mismatch; this simplified simulator's shunt value is a modeled educational parameter."),
+        (("tidal volume", "vt"), "TIDAL VOLUME\nTidal volume is the volume delivered or inspired with each breath. Its interpretation depends on predicted body weight, respiratory-system mechanics, dead space and the clinical context. In this educational tool, use VT together with pressure, compliance and gas-exchange variables rather than in isolation."),
+    ]
+    for triggers, answer in knowledge:
+        if any(t in q for t in triggers):
+            return answer
+    return ("LYRA CORE • LOCAL MODE\nI can answer a growing set of respiratory-medicine topics without API billing. "
+            "Try asking about compliance, airway resistance, PEEP, plateau pressure, driving pressure, "
+            "P/F ratio, PaCO2, ABG interpretation, asthma, COPD, ARDS, dead space or shunt. "
+            "For broader open-ended questions, configure OPENAI_API_KEY in Render; if the API is unavailable, I will keep using local explanations.")
 
 
 @app.route("/api/lyra/status")
@@ -1629,30 +1666,25 @@ def lyra_api_chat():
         except Exception:
             pass
         app.logger.warning("Lyra provider HTTP error status=%s code=%s message=%s", exc.code, provider_code, provider_message)
-        # Keep core simulator explanations available even when the provider rejects the API request.
-        lower = message.lower()
-        if any(x in lower for x in ("explain", "interpret", "summar", "current values", "my values", "help", "commands", "what can you do")):
-            return {"ok": True, "mode": "local_fallback",
-                    "reply": _lyra_local_reply(message, safe_context),
-                    "notice": f"AI provider returned HTTP {exc.code}; using local explanation mode."}
+        # Keep Lyra usable for every prompt even when OpenAI rejects the request.
         if exc.code == 401:
-            detail = "OpenAI rejected the API key. Check that OPENAI_API_KEY is a valid OpenAI API key, not your Flask SECRET_KEY."
+            detail = "OpenAI rejected the API key; using local Lyra Core. Check OPENAI_API_KEY in Render."
         elif exc.code == 429:
-            detail = "OpenAI rate limit or quota reached. Check your API usage, billing, and project limits."
+            detail = "OpenAI quota or rate limit is unavailable; using local Lyra Core. Check API billing and usage."
         elif exc.code == 400:
-            detail = "OpenAI rejected the request. Check LYRA_MODEL and the API request details in Render runtime logs."
+            detail = "OpenAI rejected the request; using local Lyra Core. Check the configured model and Render logs."
         else:
-            detail = f"The AI provider returned HTTP {exc.code}. Check Render runtime logs for the provider error."
-        return {"error": "ai_provider_error", "message": detail}, 502
+            detail = f"OpenAI returned HTTP {exc.code}; using local Lyra Core."
+        return {"ok": True, "mode": "local_fallback", "reply": _lyra_local_reply(message, safe_context),
+                "notice": detail}
     except (urllib.error.URLError, TimeoutError) as exc:
         app.logger.warning("Lyra connection failed: %s", type(exc).__name__)
-        if any(x in message.lower() for x in ("explain", "interpret", "summar", "current values", "my values")):
-            return {"ok": True, "mode": "local_fallback", "reply": _lyra_local_explanation(safe_context),
-                    "notice": "AI connection unavailable; showing a local simulator explanation."}
-        return {"error": "ai_unavailable", "message": "Lyra cannot reach the AI provider right now. Check Render logs and try again."}, 503
+        return {"ok": True, "mode": "local_fallback", "reply": _lyra_local_reply(message, safe_context),
+                "notice": "AI connection unavailable; Lyra Core answered locally."}
     except (ValueError, json.JSONDecodeError) as exc:
         app.logger.warning("Lyra response parsing failed: %s", type(exc).__name__)
-        return {"error": "ai_bad_response", "message": "The AI provider returned an unreadable response. Check Render runtime logs."}, 502
+        return {"ok": True, "mode": "local_fallback", "reply": _lyra_local_reply(message, safe_context),
+                "notice": "The AI response could not be read; Lyra Core answered locally."}
 
 LYRA_ULTIMATE_UI = r"""
 <style>
@@ -1673,6 +1705,7 @@ LYRA_ULTIMATE_UI = r"""
 (function(){
  const panel=document.getElementById('lyra-ultimate-panel'),feed=document.getElementById('lyra-ultimate-messages'),status=document.getElementById('lyra-ultimate-status'),orb=document.getElementById('lyra-ultimate-orb');let listening=false,rec=null,wakePending=false,voiceOut=true,history=[];
  const lang=()=>({en:'en-US',es:'es-ES',fr:'fr-FR'}[localStorage.getItem('selectedLang')||'en']||'en-US');
+ async function checkLyraStatus(){try{const r=await fetch('/api/lyra/status',{headers:{'X-Requested-With':'XMLHttpRequest'}});if(!r.ok)throw new Error('status unavailable');const d=await r.json();state(d.ai_enabled?'OpenAI key configured • quota checked on request':'Local Core ready • OpenAI optional',false)}catch(e){state('Local Core ready • status check unavailable',false)}}
  function bubble(t,who){const d=document.createElement('div');d.className='lyra-ultimate-msg '+who;d.textContent=t;feed.appendChild(d);feed.scrollTop=feed.scrollHeight;}
  function speak(t){if(voiceOut&&window.speechSynthesis){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=lang();u.rate=.97;speechSynthesis.speak(u)}}
  function state(t,on){status.textContent=t;orb.classList.toggle('active',!!on)}
@@ -1680,8 +1713,8 @@ LYRA_ULTIMATE_UI = r"""
  function commandLike(t){return /^(load |open |show |go to |switch to |compare |set |new case|surprise me|give me a case|analyze |voice on|voice off|stop|sleep|cinema|save note)/i.test(t)}
  async function send(t){t=(t||'').trim();if(!t)return;bubble(t,'user');history.push({role:'user',content:t});state('Thinking…',true);
   if(commandLike(t)&&typeof processLyraCommand==='function'){try{processLyraCommand(t,localStorage.getItem('selectedLang')||'en');const reply=document.getElementById('lyra-status')?.innerText||'Command processed.';bubble(reply,'bot');history.push({role:'assistant',content:reply});speak(reply);state('Command complete',false);return}catch(e){}}
-  try{const r=await fetch('/api/lyra/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({message:t,context:getContext(),history:history.slice(-8)})});const d=await r.json();if(!r.ok)throw Error(d.message||'Lyra could not respond.');const reply=d.reply||'No response.';bubble(reply,'bot');history.push({role:'assistant',content:reply});history=history.slice(-16);speak(reply);state(d.mode==='ai'?'AI connected • '+(d.model||'ready'):'Local mode • configure AI key for open chat',false)}catch(e){bubble(e.message||'Connection error.','bot');state('Connection issue',false)}}
- window.lyraUltimateOpen=()=>{panel.classList.add('open');document.getElementById('lyra-ultimate-input')?.focus()};window.lyraUltimateClose=()=>{panel.classList.remove('open');if(listening)stop()};window.lyraUltimateQuick=t=>send(t);window.lyraUltimateSend=()=>{const e=document.getElementById('lyra-ultimate-input');const t=e.value;e.value='';send(t)};
+  try{const r=await fetch('/api/lyra/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({message:t,context:getContext(),history:history.slice(-8)})});const d=await r.json();if(!r.ok)throw Error(d.message||'Lyra could not respond.');const reply=d.reply||'No response.';bubble(reply,'bot');history.push({role:'assistant',content:reply});history=history.slice(-16);speak(reply);state(d.mode==='ai'?'AI connected • '+(d.model||'ready'):(d.notice||'Local mode • AI optional'),false)}catch(e){bubble(e.message||'Connection error.','bot');state('Connection issue',false)}}
+ window.lyraUltimateOpen=()=>{panel.classList.add('open');checkLyraStatus();document.getElementById('lyra-ultimate-input')?.focus()};window.lyraUltimateClose=()=>{panel.classList.remove('open');if(listening)stop()};window.lyraUltimateQuick=t=>send(t);window.lyraUltimateSend=()=>{const e=document.getElementById('lyra-ultimate-input');const t=e.value;e.value='';send(t)};
  window.lyraUltimateVoiceToggle=()=>{voiceOut=!voiceOut;const b=document.querySelector('#lyra-ultimate-card header button');if(b)b.textContent='VOICE: '+(voiceOut?'ON':'OFF');if(!voiceOut&&speechSynthesis)speechSynthesis.cancel()};
  function stop(){listening=false;wakePending=false;try{rec?.stop()}catch(e){}rec=null;document.getElementById('lyra-ultimate-mic').textContent='🎙';state('Voice standby',false)}
  function start(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){state('Speech recognition unavailable. Use Chrome or Edge.',false);return}if(!window.isSecureContext&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1'){state('Voice input requires HTTPS or localhost.',false);return}rec=new SR();rec.continuous=true;rec.interimResults=false;rec.lang=lang();rec.onstart=()=>{listening=true;document.getElementById('lyra-ultimate-mic').textContent='■';state('Listening for “Hey Lyra”…',true)};rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){if(!e.results[i].isFinal)continue;const heard=e.results[i][0].transcript.trim();const m=heard.match(/(?:hey |hi |okay |ok )?lyra[\s,:-]*(.*)$/i);if(wakePending){wakePending=false;send(heard)}else if(m){const cmd=(m[1]||'').trim();if(cmd)send(cmd);else{wakePending=true;state('I’m listening. What would you like?',true);speak('I’m listening.')}}}};rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){state('Microphone permission denied. Allow access in browser settings.',false);stop()}else if(e.error!=='no-speech')state('Voice issue: '+e.error,false)};rec.onend=()=>{if(listening){try{rec.start()}catch(e){stop()}}};try{rec.start()}catch(e){state('Could not start microphone. Try again.',false)}}
