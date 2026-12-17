@@ -2976,5 +2976,82 @@ AEGIS_HTML=AEGIS_HTML.replace("['hco3','vd_vt','shunt'].includes(k)","['hco3','v
 AEGIS_HTML=AEGIS_HTML.replace("let d=Number(current[k])-Number(baseline[k]);return [n+' '+u,Number(baseline[k]).toFixed(2),Number(current[k]).toFixed(2),(d>0?'+':'')+d.toFixed(2)]", "let a=baseline[k],b=current[k],d=Number(b)-Number(a);return [n+' '+u,a==null?'N/A':Number(a).toFixed(2),b==null?'N/A':Number(b).toFixed(2),a==null||b==null?'N/A':(d>0?'+':'')+d.toFixed(2)]",1)
 AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_RESP_FORM_STYLE+'{% endraw %}</body>',1)
 
+
+# Calculator release: isolate arithmetic from cloud services and replace submit-only handlers.
+_CALC_UI=r"""<style>
+body #view-respiratory .simple-tools{grid-template-columns:repeat(2,minmax(0,1fr))!important;align-items:start!important;gap:18px!important}
+body #view-respiratory .calc-output{background:#f4f0e7!important;color:#38372f!important;border:1px solid #e3dbcb!important;border-radius:14px!important;padding:16px!important;margin-top:16px!important;white-space:normal!important;min-height:100px!important}
+.calc-output .calc-title{font:500 21px/1.3 Georgia,serif;margin:0 0 12px;color:#302b23}.calc-output .calc-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #ded6c7}.calc-output .calc-row strong{font-size:17px;text-align:right;font-variant-numeric:tabular-nums;color:#59442a}.calc-output .calc-note{font-size:13px;line-height:1.65;margin:12px 0 0;color:#5d584f}.calc-output[data-state=error]{background:#fff3ed!important;border-color:#dfae9e!important}.calc-output[data-state=error] .calc-title{color:#9f3f2e}.calc-status{font-size:12px;color:#6a7461;margin:12px 0 0}.calc-reset{margin-left:8px}.calc-output .calc-row span{font-size:13px;color:#5d584f}.calc-output .calc-row:last-child{border:0}
+@media(max-width:850px){body #view-respiratory .simple-tools{grid-template-columns:1fr!important}}@media(max-width:420px){.calc-output .calc-row{flex-wrap:wrap;gap:2px}.calc-output .calc-row strong{text-align:left}}
+</style><script>(()=>{'use strict';const $=id=>document.getElementById(id);const make=(tag,t,cl)=>{const e=document.createElement(tag);if(t!==undefined)e.textContent=t;if(cl)e.className=cl;return e};
+const fmt=(v,n=1)=>Number(v).toFixed(n);const range=(lo,hi,unit)=>fmt(lo)+'–'+fmt(hi)+' '+unit;
+function read(form){const v={};for(const e of form.querySelectorAll('input[type=number]')){const n=e.valueAsNumber,label=e.parentElement.textContent.trim();if(e.value.trim()===''||!Number.isFinite(n))throw Error('Enter a valid number for '+label+'.');if(n<Number(e.min)||n>Number(e.max))throw Error(label+' must be between '+e.min+' and '+e.max+'.');v[e.name]=n}return v}
+function show(out,title,rows,notes,state='ready'){out.replaceChildren(make('h3',title,'calc-title'));out.dataset.state=state;for(const [name,value] of rows){const row=make('div',undefined,'calc-row');row.append(make('span',name),make('strong',value));out.append(row)}for(const note of notes)out.append(make('p',note,'calc-note'))}
+function compensation(actual,low,high,lower,higher){return actual<low?lower:actual>high?higher:'Within the expected compensation range.'}
+function abg(v){const {ph,co2:c,hco3:h}=v,calc=6.1+Math.log10(h/(.03*c)),rows=[['Calculated pH',fmt(calc,2)]],notes=[];if(Math.abs(calc-ph)>.05){return ['Check ABG consistency',rows,['Entered pH '+fmt(ph,2)+' differs from Henderson–Hasselbalch by '+fmt(Math.abs(calc-ph),2)+'. Recheck units or measurements before classifying the disorder.'],'error']}
+let title='No clear primary disturbance';const acid=ph<7.35,alk=ph>7.45;
+if((acid&&h<22)||(h<22&&c<35&&!alk&&c>=1.5*h+6)){title='Metabolic acidosis pattern';const exp=1.5*h+8;rows.push(['Expected PaCO₂ (Winter’s formula)',range(exp-2,exp+2,'mmHg')]);notes.push(compensation(c,exp-2,exp+2,'PaCO₂ below expected: additional respiratory alkalosis is possible.','PaCO₂ above expected: additional respiratory acidosis is possible.'))}
+else if((alk&&h>26)||(h>26&&c>45&&!acid&&c<=.7*(h-24)+45)){title='Metabolic alkalosis pattern';const exp=40+.7*(h-24);rows.push(['Expected PaCO₂ (approximate)',range(exp-5,exp+5,'mmHg')]);notes.push(compensation(c,exp-5,exp+5,'PaCO₂ below expected: additional respiratory alkalosis is possible.','PaCO₂ above expected: additional respiratory acidosis is possible.'))}
+else if(c>45&&(acid||h>26)){title='Respiratory acidosis pattern';const d=(c-40)/10,a=24+d,b=24+3.5*d;rows.push(['Expected HCO₃⁻, acute',range(a-2,a+2,'mmol/L')],['Expected HCO₃⁻, chronic',range(b-2,b+2,'mmol/L')]);notes.push(h<a-2?'Bicarbonate below the acute estimate: additional metabolic acidosis is possible.':h>b+2?'Bicarbonate above the chronic estimate: additional metabolic alkalosis is possible.':'Compare with acute and chronic ranges; duration and clinical context determine interpretation.')}
+else if(c<35&&(alk||h<22)){title='Respiratory alkalosis pattern';const d=(40-c)/10,a=24-2*d,b=24-5*d;rows.push(['Expected HCO₃⁻, acute',range(a-2,a+2,'mmol/L')],['Expected HCO₃⁻, chronic',range(Math.max(0,b-2),b+2,'mmol/L')]);notes.push(h<b-2?'Bicarbonate below the chronic estimate: additional metabolic acidosis is possible.':h>a+2?'Bicarbonate above the acute estimate: additional metabolic alkalosis is possible.':'Compare with acute and chronic ranges; duration and clinical context determine interpretation.')}
+else if(!acid&&!alk&&c>=35&&c<=45&&h>=22&&h<=26){title='Within usual acid–base ranges';notes.push('pH, PaCO₂ and bicarbonate are within common adult reference intervals.')}
+else {title='Possible mixed or borderline disorder';notes.push('The direction of these values does not establish one primary disorder. Review the full ABG and clinical context.')}
+if(!acid&&!alk&&title!=='Within usual acid–base ranges')notes.push('Near-normal pH can occur with compensation or mixed disorders.');notes.push('Approximate educational interpretation; compensation rules are not a clinical diagnosis.');return [title,rows,notes]}
+function mechanics(v){const {vt,rr,pip:p,plat:pl,peep:pe,flow}=v;if(p<pl||pl<=pe)throw Error('Peak pressure must be at least plateau pressure, and plateau pressure must exceed total PEEP.');const drive=pl-pe,C=vt/drive,R=(p-pl)/(flow/60),tau=R*C/1000;return ['Ventilation mechanics',[['Minute ventilation',fmt(vt*rr/1000,2)+' L/min'],['Static compliance',fmt(C)+' mL/cmH₂O'],['Airway resistance',fmt(R)+' cmH₂O/L/s'],['Driving pressure',fmt(drive)+' cmH₂O'],['Time constant',fmt(tau,3)+' s']],['Assumes passive, constant-flow ventilation. Use total PEEP (including intrinsic PEEP if present).']]}
+function bind(id,resultId,fn){const form=$(id),out=$(resultId);if(!form||!out)return;form.noValidate=true;out.classList.add('calc-output');out.setAttribute('aria-live','polite');for(const e of form.querySelectorAll('input[type=number]')){e.step='any';e.inputMode='decimal'}if(id==='simple-mechanics')form.elements.peep.parentElement.firstChild.textContent='Total PEEP (cmH₂O)';const reset=make('button','Reset','pitch-btn calc-reset');reset.type='button';form.querySelector('button[type=submit]').after(reset);const status=make('p','Updates as you type. No AI connection required.','calc-status');form.append(status);function run(){try{show(out,...fn(read(form)))}catch(e){show(out,'Check your inputs',[],[e.message],'error')}}form.onsubmit=e=>{e.preventDefault();run()};form.addEventListener('input',run);form.addEventListener('change',run);reset.onclick=()=>{form.reset();run()};run()}
+bind('simple-abg','simple-abg-result',abg);bind('simple-mechanics','simple-mechanics-result',mechanics);
+})();</script>"""
+# Remove old calculator handlers completely; retain research, voice and history code in the same script.
+_ca=AEGIS_HTML.index("const abg=$('simple-abg');if(abg)")
+_cb=AEGIS_HTML.index("const hist=$('simple-load-history');",_ca)
+AEGIS_HTML=AEGIS_HTML[:_ca]+AEGIS_HTML[_cb:]
+# Clear the original ambiguous PEEP label in the form and clarify inputs.
+AEGIS_HTML=AEGIS_HTML.replace('Enter a simulated arterial blood gas.','Enter pH, PaCO₂ and bicarbonate.').replace('Estimate mechanics from simulated measurements.','Enter measured values to calculate mechanics.')
+AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_CALC_UI+'{% endraw %}</body>',1)
+
+# Original borderless, continuously sliding artwork. Layered vector ribbons, no remote images or framed cards.
+def _aegis_ribbon_art(index):
+    import math
+    from xml.sax.saxutils import escape
+    n=30
+    def point(t,u):
+        # A closed, projected ribbon around a trefoil-like central curve.
+        r=122+49*math.cos(3*t+index*.55)
+        x=r*math.cos(2*t);y=r*math.sin(2*t);z=48*math.sin(3*t+index*.55)
+        x+=u*math.cos(2*t)*math.cos(3*t);y+=u*math.sin(2*t)*math.cos(3*t);z+=u*math.sin(3*t)
+        a=.42+index*.14
+        Y=y*math.cos(a)-z*math.sin(a);Z=y*math.sin(a)+z*math.cos(a)
+        q=1+Z/730
+        return 260+x*q,260+Y*q,Z
+    paths=[]
+    for j in range(n):
+        u=-36+72*j/(n-1);pts=[point(i*2*math.pi/180,u) for i in range(181)]
+        # Segment by depth, creating a dimensional weave rather than a flat uniform line.
+        for i in range(0,180,15):
+            p=pts[i:i+16];z=sum(v[2] for v in p)/len(p)
+            d='M'+' L'.join(f'{x:.1f},{y:.1f}' for x,y,_ in p)
+            paths.append((z,f'<path d="{d}" opacity="{.30+.55*(z+200)/400:.3f}" stroke-width="{1.25 if j%6==0 else .86}"/>'))
+    weave=''.join(v for _,v in sorted(paths))
+    return f"""<svg class="aegis-sculpture aegis-weave" viewBox="0 0 520 520" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="weave-gold-{index}" x1="0%" y1="100%" x2="100%" y2="0%"><stop stop-color="#8b5b27"/><stop offset=".24" stop-color="#b88742"/><stop offset=".47" stop-color="#ecd196"/><stop offset=".68" stop-color="#ac7d3d"/><stop offset=".85" stop-color="#f6dea4"/><stop offset="1" stop-color="#87602e"/></linearGradient></defs><g class="weave-spin" fill="none" stroke="url(#weave-gold-{index})" stroke-linecap="round" stroke-linejoin="round">{weave}</g><circle cx="445" cy="135" r="3" fill="#aa7837" opacity=".8"/><circle cx="92" cy="372" r="2" fill="#aa7837" opacity=".65"/></svg>"""
+# Replace only the three homepage artwork nodes, leaving all navigation and slide logic intact.
+import re as _polish_re
+_ix=iter(range(3))
+AEGIS_HTML,_art_count=_polish_re.subn(r'(<div class="landing-art"[^>]*>)<svg\b.*?</svg>(</div>)',lambda m:m[1]+_aegis_ribbon_art(next(_ix))+m[2],AEGIS_HTML,count=3,flags=_polish_re.S)
+assert _art_count==3, _art_count
+_HOME_FINAL=r"""<style>
+body.landing-home{background:radial-gradient(ellipse at 77% 48%,#ead8b5 0%,#f4eadd 29%,transparent 57%),radial-gradient(ellipse at 8% 0%,#fffdf7,transparent 55%),linear-gradient(135deg,#f9f6ee 0%,#eee5d5 100%)!important}
+body.landing-home #view-home .cover-copy h1{font-size:clamp(48px,6.3vw,90px)!important;line-height:.99!important;letter-spacing:-.055em!important;font-weight:400!important;color:#26251e!important;margin-bottom:26px!important}
+body.landing-home #view-home .cover-copy h1 em{color:#96672e!important;font-weight:400!important}
+body.landing-home #view-home .cover-copy p{color:#62594b!important;font-size:clamp(16px,1.5vw,21px)!important;line-height:1.6!important;max-width:420px!important}
+body.landing-home #view-home .landing-art{transform:scale(1.09)!important;opacity:1!important;mask-image:none!important;-webkit-mask-image:none!important}
+body.landing-home #view-home .aegis-weave{width:100%!important;height:100%!important;overflow:visible!important;filter:none!important}
+.weave-spin{transform-origin:260px 260px;animation:aegis-weave-turn 55s linear infinite}@keyframes aegis-weave-turn{to{transform:rotate(360deg)}}
+body.landing-home #view-home .cover-controls,body.landing-home #view-home .landing-index,body.landing-home #view-home .cover-action{display:none!important}
+@media(min-width:761px){body.landing-home #view-home .cover-copy{padding-right:12px!important}body.landing-home #view-home .landing-art{max-width:540px!important}}
+@media(max-width:760px){body.landing-home #view-home .cover-copy h1{font-size:clamp(43px,11vw,62px)!important;letter-spacing:-.045em!important;line-height:1.03!important;margin-bottom:14px!important}body.landing-home #view-home .cover-copy p{font-size:15px!important;line-height:1.5!important}body.landing-home #view-home .landing-art{transform:scale(.93)!important}}
+@media(prefers-reduced-motion:reduce){.weave-spin{animation:none!important}}body.motion-off .weave-spin,body.pitch-motion-off .weave-spin{animation-play-state:paused!important}
+</style>"""
+AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_HOME_FINAL+'{% endraw %}</body>',1)
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
