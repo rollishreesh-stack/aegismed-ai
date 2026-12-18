@@ -3198,5 +3198,13 @@ body .main .pitch-tabs{background:#f5eee3b0!important;border-color:#e8ddcb!impor
 </style>'''
 AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_IDENTITY_STYLE+'{% endraw %}</body>',1)
 
+
+# Optical alignment of the existing homepage only.
+_HOME_ALIGNMENT = r"""<style>
+@media(min-width:761px){body.landing-home #view-home .cover-copy{transform:translateY(13px)!important}}
+@media(max-width:760px){body.landing-home #view-home .cover-slide{gap:6px!important}body.landing-home #view-home .cover-copy{transform:translateY(-4px)!important}}
+</style>"""
+AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_HOME_ALIGNMENT+'{% endraw %}</body>',1)
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
