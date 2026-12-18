@@ -3146,5 +3146,57 @@ AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_RESPONSIVE_FINISH+'{% endra
 # Library scripts must only run on the signed-in workspace.
 AEGIS_HTML=AEGIS_HTML.replace('(()=>{const groups={','(()=>{if(!document.getElementById("atlas-groups")||!document.getElementById("step-system"))return;const groups={',1)
 
+# Shared AEGIS identity: the sign-in palette, typography and fine-line artwork.
+# No changes to routes, calculations, assistant commands, credentials or API settings.
+import re as _identity_re
+_identity_copy = (
+    ('Medicine,<br><em>reimagined.</em>', 'A deeper understanding<br><em>of medicine.</em>'),
+    ('Learn with<br><em>purpose.</em>', 'Build knowledge.<br><em>Grow with confidence.</em>'),
+    ('Think beyond<br><em>the textbook.</em>', 'From knowledge<br><em>to clinical reasoning.</em>'),
+    ('A space for knowledge, clinical reasoning and discovery.', 'Explore medical science, develop clinical reasoning and learn with Lyra.'),
+    ('Build foundational knowledge and clinical confidence, one question at a time.', 'Strengthen your foundations with focused study, personalized questions and detailed explanations.'),
+    ('Explore clinical encounters, respiratory physiology and the science behind medicine.', 'Apply what you learn through clinical practice, respiratory simulation and research.'),
+    ('Clinical reasoning, learning and scientific discovery. In one space.', 'Your space for medical learning, clinical practice and scientific discovery.'),
+    ('Enter the hospital <span>', 'Explore clinical practice <span>'),
+)
+for _old_copy, _new_copy in _identity_copy:
+    AEGIS_HTML=AEGIS_HTML.replace(_old_copy,_new_copy)
+# Use the exact sign-in vector illustration on all three landing panels; unique gradient IDs.
+_identity_counter=iter(range(3))
+def _identity_art_match(m):
+    i=next(_identity_counter)
+    return m[1]+_access_art.replace('ae-access-gold',f'ae-home-gold-{i}')+m[2]
+AEGIS_HTML,_identity_count=_identity_re.subn(r'(<div class="landing-art"[^>]*>)<svg\b.*?</svg>(</div>)',_identity_art_match,AEGIS_HTML,count=3,flags=_identity_re.S)
+assert _identity_count==3
+_IDENTITY_STYLE=r'''<style>
+:root{--ae-ink:#2c2924;--ae-muted:#63594c;--ae-paper:#fffdf8;--ae-gold:#986c38;--ae-line:#e8ddcb;--ae-shadow:0 24px 70px #62462312;--pitch-ink:#2c2924;--pitch-muted:#63594c;--pitch-line:#e8ddcb;--pitch-gold:#986c38;--atelier-ink:#2c2924;--atelier-muted:#63594c;--atelier-line:#e8ddcb;--atelier-gold:#986c38}
+/* Same continuous background as the sign-in screen, with restrained motion on all pages. */
+body #aegis-motion-field{background:radial-gradient(ellipse at 13% 12%,#fffdf6 0%,transparent 58%),linear-gradient(125deg,#f8f6ef,#eee5d4)!important}
+body #aegis-motion-field .motion-light{opacity:.48!important}body #aegis-motion-field .motion-veils{opacity:.13!important}
+body .bar{background:transparent!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important}
+/* Editorial landing composition: one balanced text area and the exact sign-in artwork. */
+body.landing-home .main{width:100%;max-width:1320px!important;margin-inline:auto!important;padding:0 clamp(24px,5vw,72px)!important;justify-content:center!important}
+body.landing-home #view-home .landing-cover,body.landing-home #view-home .cover-stage{height:clamp(390px,64svh,650px)!important;min-height:0!important;max-height:none!important}
+body.landing-home #view-home .cover-slide{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr)!important;grid-template-rows:1fr!important;gap:clamp(24px,5vw,72px)!important;padding:0 0 36px!important;align-items:center!important;align-content:center!important}
+body.landing-home #view-home .cover-copy{grid-row:1!important;grid-column:1!important;min-width:0!important;max-width:660px!important;padding:0!important;align-self:center!important;transform:none!important;text-align:left!important}
+body.landing-home #view-home .cover-copy h1,.ae-access-copy h1{font:400 clamp(36px,4.1vw,61px)/1.12 Georgia,'Times New Roman',serif!important;letter-spacing:-.035em!important;color:#29251e!important;margin:0 0 20px!important;text-wrap:balance}
+body.landing-home #view-home .cover-copy h1 em,.ae-access-copy h1 em{font-weight:400!important;color:#986c38!important}
+body.landing-home #view-home .cover-copy p,.ae-access-copy p{font-size:clamp(15px,1.35vw,18px)!important;line-height:1.65!important;color:#63594c!important;max-width:440px!important}
+body.landing-home #view-home .landing-art{grid-column:2!important;grid-row:1!important;align-self:center!important;justify-self:center!important;width:100%!important;max-width:440px!important;aspect-ratio:1!important;transform:none!important;background:transparent!important;overflow:visible!important}
+body.landing-home #view-home .landing-art svg{display:block;width:100%!important;height:auto!important;overflow:visible!important;background:transparent!important}
+/* The sign-in panel is the surface standard across the application. */
+body .main :is(.pitch-card,.panel,.ae-study,.atlas-sidebar,.atlas-main,.casecard,.case-panel,.clinical-card,.research-card,.metric-card,.stat-card){background:#fffcf5eb!important;border:1px solid #e8ddcb!important;border-radius:22px!important;box-shadow:var(--ae-shadow)!important;color:var(--ae-ink)!important}
+body .main :is(.viewhead,.atelier-pagehead,.pitch-heading) h1{font:400 clamp(30px,3vw,45px)/1.15 Georgia,serif!important;letter-spacing:-.035em!important;color:#29251e!important}
+body .main :is(.pitch-card,.panel,.ae-study,.atlas-main) h2{font-family:Georgia,'Times New Roman',serif!important;font-weight:400!important;letter-spacing:-.025em!important;color:#302820!important}
+body .main :is(.pitch-card,.panel,.ae-study,.atlas-main,.atlas-sidebar) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea){background:#fffefa!important;color:#302b24!important;border:1px solid #ded3c1!important;border-radius:11px!important;box-shadow:none!important}
+body .main :is(.pitch-card,.panel,.ae-study,.atlas-main,.atlas-sidebar) :is(input,textarea)::placeholder{color:#8a8174!important}
+body .main :is(.pitch-btn,.button,.btn,.ae-study button):not([aria-selected=true]){border-radius:11px!important}
+body .bar nav#landing-nav{background:#fffcf5f5!important;border-color:#e8ddcb!important;border-radius:20px!important;box-shadow:var(--ae-shadow)!important}
+body .main .pitch-tabs{background:#f5eee3b0!important;border-color:#e8ddcb!important}body .main .pitch-tabs .ae-tab-slider{background:#fffdf8!important}
+@media(max-width:760px){body.landing-home .main{padding:0 24px!important;justify-content:center!important}body.landing-home #view-home .landing-cover,body.landing-home #view-home .cover-stage{height:clamp(460px,calc(100svh - 145px),710px)!important}body.landing-home #view-home .cover-slide{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto auto!important;gap:22px!important;padding:8px 0 48px!important;align-content:center!important}body.landing-home #view-home .landing-art{grid-row:1!important;grid-column:1!important;width:min(100%,300px,35svh)!important;max-width:none!important;align-self:center!important}body.landing-home #view-home .cover-copy{grid-row:2!important;grid-column:1!important;max-width:100%!important;text-align:center!important}body.landing-home #view-home .cover-copy h1,.ae-access-copy h1{font-size:clamp(29px,7.6vw,42px)!important;line-height:1.14!important;margin-bottom:12px!important}body.landing-home #view-home .cover-copy p{font-size:15px!important;margin:0 auto!important;max-width:360px!important} .ae-access-copy p{font-size:13px!important;line-height:1.5!important}.ae-access-copy h1{font-size:clamp(26px,6.7vw,40px)!important}body .main :is(.viewhead,.atelier-pagehead,.pitch-heading) h1{font-size:32px!important}body .main :is(.pitch-card,.panel,.ae-study,.atlas-sidebar,.atlas-main){border-radius:18px!important}}
+@media(prefers-reduced-motion:reduce){.ae-access-spin{animation:none!important}}
+</style>'''
+AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_IDENTITY_STYLE+'{% endraw %}</body>',1)
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
