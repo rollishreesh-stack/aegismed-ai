@@ -3202,7 +3202,6 @@ AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_IDENTITY_STYLE+'{% endraw %
 # Optical alignment of the existing homepage only.
 _HOME_ALIGNMENT = r"""<style>
 @media(min-width:761px){body.landing-home #view-home .cover-copy{transform:translateY(13px)!important}}
-@media(max-width:760px){body.landing-home #view-home .cover-slide{gap:6px!important}body.landing-home #view-home .cover-copy{transform:translateY(-4px)!important}}
 </style>"""
 AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_HOME_ALIGNMENT+'{% endraw %}</body>',1)
 
