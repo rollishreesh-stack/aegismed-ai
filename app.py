@@ -3199,11 +3199,96 @@ body .main .pitch-tabs{background:#f5eee3b0!important;border-color:#e8ddcb!impor
 AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_IDENTITY_STYLE+'{% endraw %}</body>',1)
 
 
-# Optical alignment of the existing homepage only.
+# Homepage composition only: use the available laptop and tablet viewport
+# without adding panels, controls, menu items or changing the phone layout.
 _HOME_ALIGNMENT = r"""<style>
 @media(min-width:761px){body.landing-home #view-home .cover-copy{transform:translateY(13px)!important}}
+@media(min-width:761px) and (min-height:500px){
+  body.landing-home .main{
+    max-width:1560px!important;
+    padding-inline:clamp(32px,5.6vw,88px)!important;
+  }
+  body.landing-home #view-home .landing-cover,
+  body.landing-home #view-home .cover-stage{
+    height:clamp(350px,calc(100svh - 146px),920px)!important;
+  }
+  body.landing-home #view-home .cover-slide{
+    grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)!important;
+    gap:clamp(16px,2.5vw,40px)!important;
+    padding:12px 0 12px!important;
+    align-items:center!important;
+    align-content:center!important;
+  }
+  body.landing-home #view-home .cover-copy{
+    transform:none!important;
+    max-width:720px!important;
+  }
+  body.landing-home #view-home .cover-copy h1{
+    font-size:clamp(37px,4.55vw,68px)!important;
+    line-height:1.1!important;
+    letter-spacing:-.037em!important;
+    margin-bottom:clamp(16px,2.2vw,29px)!important;
+  }
+  body.landing-home #view-home .cover-copy p{
+    max-width:490px!important;
+    font-size:clamp(16px,1.4vw,20px)!important;
+    line-height:1.65!important;
+    margin-bottom:0!important;
+  }
+  body.landing-home #view-home .landing-art{
+    max-width:650px!important;
+    width:min(100%,68svh)!important;
+  }
+  body.landing-home #view-home .landing-art svg{
+    transform:scale(1.12);
+    transform-origin:center;
+  }
+  body.landing-home #aegis-motion-field .motion-veils{
+    opacity:.24!important;
+  }
+}
+/* Portrait tablets deserve a deliberate two-row composition instead of
+   a squeezed desktop layout with unused space above and below. */
+@media(min-width:761px) and (max-width:1100px) and (orientation:portrait){
+  body.landing-home .main{
+    padding-inline:clamp(36px,7vw,76px)!important;
+  }
+  body.landing-home #view-home .landing-cover,
+  body.landing-home #view-home .cover-stage{
+    height:clamp(620px,calc(100svh - 150px),1120px)!important;
+  }
+  body.landing-home #view-home .cover-slide{
+    grid-template-columns:minmax(0,1fr)!important;
+    grid-template-rows:auto auto!important;
+    gap:clamp(8px,1.6svh,24px)!important;
+    padding:8px 0 36px!important;
+  }
+  body.landing-home #view-home .landing-art{
+    grid-column:1!important;
+    grid-row:1!important;
+    width:min(100%,51svh,620px)!important;
+    justify-self:center!important;
+  }
+  body.landing-home #view-home .cover-copy{
+    grid-column:1!important;
+    grid-row:2!important;
+    max-width:720px!important;
+    width:100%!important;
+    justify-self:center!important;
+    text-align:center!important;
+    transform:none!important;
+  }
+  body.landing-home #view-home .cover-copy h1{
+    font-size:clamp(42px,6.3vw,64px)!important;
+  }
+  body.landing-home #view-home .cover-copy p{
+    max-width:520px!important;
+    margin-inline:auto!important;
+  }
+}
 </style>"""
 AEGIS_HTML=AEGIS_HTML.replace('</body>','{% raw %}'+_HOME_ALIGNMENT+'{% endraw %}</body>',1)
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
